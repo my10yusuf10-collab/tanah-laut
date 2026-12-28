@@ -6,10 +6,13 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.os.Build
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import kotlin.math.atan2
@@ -44,6 +47,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     private var shakeTime = 0f
     private var animTime = 0f
 
+    // FPS tracking
+    private var fpsTimer = 0f
+    private var fpsFrames = 0
+
     // Textures
     private lateinit var texGrass: Bitmap
     private lateinit var texSand: Bitmap
@@ -52,6 +59,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     private lateinit var texStone: Bitmap
     private lateinit var texSavana: Bitmap
     private lateinit var texDock: Bitmap
+    private lateinit var texAsphalt: Bitmap
     private lateinit var texTree: Bitmap
     private lateinit var texRock: Bitmap
     private lateinit var texShrine: Bitmap
@@ -61,23 +69,23 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     private lateinit var texBoss: Bitmap
     private lateinit var texElder: Bitmap
 
-    // Custom UI Sprites
     private lateinit var uiAttack: Bitmap
     private lateinit var uiDash: Bitmap
     private lateinit var uiSoundOn: Bitmap
     private lateinit var uiSoundOff: Bitmap
 
-    // Touch buttons
     private val attackBtn = RectF()
     private val dashBtn = RectF()
     private val muteBtn = RectF()
     private val loreBtn = RectF()
     private val pauseBtn = RectF()
+    private val radioBtn = RectF()
     private val restartBtn = RectF()
     private val menuBtn = RectF()
     private val resumeBtn = RectF()
     private val npcDialogCloseBtn = RectF()
 
+    private val radarPath = Path()
     private var vignettePaint: Paint? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -86,14 +94,14 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         isFakeBoldText = true
     }
     private val smallTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(220, 238, 234)
-        textSize = 24f
+        color = Color.rgb(225, 240, 238)
+        textSize = 23f
     }
 
     private val elderMessages = listOf(
-        "Selamat datang di Tanah Laut, Pengelana. Roh Bayangan mulai mengganggu ketenangan pesisir.",
-        "Kumpulkan 5 Batu Asal-Usul yang tersebar dari Takisung hingga Savana Bukit Pelaihari.",
-        "Setelah semua batu terkumpul, kalahkan Penjaga Altar di timur laut untuk menyalakan Altar Asal-Usul!"
+        "Selamat datang di Tanah Laut, Pengelana. Jalan raya pesisir kini dijaga oleh Roh Bayangan.",
+        "Gunakan radar bulat & garis GPS di kanan atas untuk mencari 5 Batu Asal-Usul.",
+        "Kumpulkan kelima batu, kalahkan Penjaga Altar, lalu nyalakan Altar Asal-Usul di timur laut!"
     )
 
     init {
@@ -112,17 +120,18 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         texStone = assets.loadTexture("stone_path.png", ts)
         texSavana = assets.loadTexture("savana_grass.png", ts)
         texDock = assets.loadTexture("wooden_dock.png", ts)
+        texAsphalt = assets.loadTexture("asphalt_road.png", ts)
         texTree = assets.loadTexture("tree.png", (ts * 1.24f).toInt())
         texRock = assets.loadTexture("rock.png", ts)
         texShrine = assets.loadTexture("shrine.png", (ts * 1.55f).toInt())
         texRelic = assets.loadTexture("relic.png", 78)
-        texPlayer = assets.loadTexture("player.png", 98)
+        texPlayer = assets.loadTexture("player.png", 104)
         texEnemy = assets.loadTexture("enemy.png", 92)
-        texBoss = assets.loadTexture("boss.png", 148)
+        texBoss = assets.loadTexture("boss.png", 150)
         texElder = assets.loadTexture("npc_elder.png", 96)
 
-        uiSoundOn = assets.loadUi("btn_sound_on.png", 104, 70)
-        uiSoundOff = assets.loadUi("btn_sound_off.png", 104, 70)
+        uiSoundOn = assets.loadUi("btn_sound_on.png", 98, 66)
+        uiSoundOff = assets.loadUi("btn_sound_off.png", 98, 66)
     }
 
     private fun resetWorld() {
@@ -130,9 +139,9 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         player = Player(x = 7.5f * ts, y = 19.5f * ts)
         elder = Npc(x = world.npcX, y = world.npcY)
         boss = Boss(x = world.shrineX, y = world.shrineY + ts * 1.7f, homeX = world.shrineX, homeY = world.shrineY + ts * 1.7f)
-        hud = HudState()
+        hud = HudState(radioLabel = audio.getRadioLabel())
         particles.clear()
-        particles.initFireflies(world.worldWidth, world.worldHeight, 48)
+        particles.initFireflies(world.worldWidth, world.worldHeight, 52)
         shakeTime = 0f
 
         relics.clear()
@@ -159,11 +168,17 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         enemyPositions.forEachIndexed { idx, (c, r) ->
             enemies.add(Enemy(x = c * ts, y = r * ts, homeX = c * ts, homeY = r * ts, patrolAngle = idx * 1.4f))
         }
-        updateCamera()
+        camX = (player.x - screenW / 2f).coerceIn(0f, (world.worldWidth - screenW).coerceAtLeast(0f))
+        camY = (player.y - screenH / 2f).coerceIn(0f, (world.worldHeight - screenH).coerceAtLeast(0f))
         audio.updateZoneAmbient(hud.zoneName, false)
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                holder.surface.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+            } catch (_: Exception) { }
+        }
         resumeGame()
     }
 
@@ -174,22 +189,18 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
         val jbSize = (joystick.baseRadius * 2f).toInt()
         val jkSize = (joystick.knobRadius * 2f).toInt()
-        joystick.setSprites(
-            assets.loadUi("joystick_base.png", jbSize),
-            assets.loadUi("joystick_knob.png", jkSize)
-        )
+        joystick.setSprites(assets.loadUi("joystick_base.png", jbSize), assets.loadUi("joystick_knob.png", jkSize))
 
         val btnSize = (screenW.coerceAtMost(screenH) * 0.165f).coerceIn(124f, 170f)
-        val rightMargin = 44f
-        val bottomMargin = 64f
-        attackBtn.set(screenW - rightMargin - btnSize, screenH - bottomMargin - btnSize, screenW - rightMargin, screenH - bottomMargin)
+        attackBtn.set(screenW - 44f - btnSize, screenH - 64f - btnSize, screenW - 44f, screenH - 64f)
         dashBtn.set(attackBtn.left - btnSize * 0.90f - 22f, attackBtn.bottom - btnSize * 0.84f, attackBtn.left - 22f, attackBtn.bottom)
         uiAttack = assets.loadUi("btn_attack.png", btnSize.toInt())
         uiDash = assets.loadUi("btn_dash.png", dashBtn.width().toInt(), dashBtn.height().toInt())
 
-        muteBtn.set(screenW - 130f, 26f, screenW - 26f, 96f)
-        pauseBtn.set(screenW - 242f, 26f, screenW - 142f, 96f)
-        loreBtn.set(screenW - 368f, 26f, screenW - 254f, 96f)
+        muteBtn.set(screenW - 122f, 24f, screenW - 24f, 90f)
+        pauseBtn.set(screenW - 222f, 24f, screenW - 132f, 90f)
+        loreBtn.set(screenW - 344f, 24f, screenW - 232f, 90f)
+        radioBtn.set(24f, 174f, 286f, 224f)
 
         restartBtn.set(screenW / 2f - 200f, screenH / 2f + 120f, screenW / 2f + 200f, screenH / 2f + 216f)
         resumeBtn.set(screenW / 2f - 200f, screenH / 2f - 40f, screenW / 2f + 200f, screenH / 2f + 56f)
@@ -198,9 +209,9 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
         vignettePaint = Paint().apply {
             shader = RadialGradient(
-                screenW / 2f, screenH / 2f, screenW.coerceAtLeast(screenH) * 0.72f,
-                intArrayOf(Color.TRANSPARENT, Color.argb(95, 4, 14, 18)),
-                floatArrayOf(0.55f, 1.0f), Shader.TileMode.CLAMP
+                screenW / 2f, screenH / 2f, screenW.coerceAtLeast(screenH) * 0.74f,
+                intArrayOf(Color.TRANSPARENT, Color.argb(92, 4, 14, 20)),
+                floatArrayOf(0.56f, 1.0f), Shader.TileMode.CLAMP
             )
         }
     }
@@ -220,10 +231,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     fun pauseGame() {
         running = false
         audio.pauseAmbient()
-        try {
-            gameThread?.join(500)
-        } catch (_: InterruptedException) {
-        }
+        try { gameThread?.join(500) } catch (_: InterruptedException) { }
         gameThread = null
     }
 
@@ -237,8 +245,17 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         var lastTime = System.nanoTime()
         while (running) {
             val now = System.nanoTime()
-            val dt = ((now - lastTime) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            val dt = ((now - lastTime) / 1_000_000_000f).coerceIn(0.0005f, 0.033f)
             lastTime = now
+
+            fpsFrames++
+            fpsTimer += dt
+            if (fpsTimer >= 0.5f) {
+                hud.currentFps = (fpsFrames / fpsTimer).toInt().coerceAtMost(120)
+                fpsFrames = 0
+                fpsTimer = 0f
+            }
+
             update(dt)
             drawFrame()
         }
@@ -248,7 +265,6 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         animTime += dt
         if (shakeTime > 0f) shakeTime -= dt
         particles.update(dt)
-
         if (hud.loreTimer > 0f) hud.loreTimer -= dt
         if (hud.status != GameStatus.PLAYING || hud.showLoreBook || hud.showNpcDialog) return
 
@@ -265,31 +281,42 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         if (player.dashTimer > 0f) player.dashTimer -= dt
         if (player.dashCooldown > 0f) player.dashCooldown -= dt
         if (player.hurtTimer > 0f) player.hurtTimer -= dt
-        player.energy = (player.energy + 21f * dt).coerceAtMost(player.maxEnergy)
+        player.energy = (player.energy + 22f * dt).coerceAtMost(player.maxEnergy)
 
-        val speedMul = if (player.dashTimer > 0f) 2.5f else 1.0f
-        val moveX = if (player.dashTimer > 0f) player.facingX else joystick.dirX
-        val moveY = if (player.dashTimer > 0f) player.facingY else joystick.dirY
+        // Smooth acceleration & damping physics (120 FPS buttery movement!)
+        val speedMul = if (player.dashTimer > 0f) 2.55f else 1.0f
+        val inputX = if (player.dashTimer > 0f) player.facingX else joystick.dirX
+        val inputY = if (player.dashTimer > 0f) player.facingY else joystick.dirY
+        val targetVx = inputX * player.speed * speedMul
+        val targetVy = inputY * player.speed * speedMul
+        val accel = (16f * dt).coerceAtMost(1f)
+        player.vx += (targetVx - player.vx) * accel
+        player.vy += (targetVy - player.vy) * accel
 
-        val mag = hypot(moveX, moveY)
-        if (mag > 0.08f) {
+        val moveMag = hypot(player.vx, player.vy)
+        if (moveMag > 8f) {
             if (player.dashTimer <= 0f) {
-                player.facingX = moveX / mag
-                player.facingY = moveY / mag
+                player.facingX = player.vx / moveMag
+                player.facingY = player.vy / moveMag
             }
-            val nx = player.x + moveX * player.speed * speedMul * dt
-            val ny = player.y + moveY * player.speed * speedMul * dt
-            if (world.isWalkable(nx, player.y, player.radius)) player.x = nx
-            if (world.isWalkable(player.x, ny, player.radius)) player.y = ny
+            val nx = player.x + player.vx * dt
+            val ny = player.y + player.vy * dt
+            if (world.isWalkable(nx, player.y, player.radius)) player.x = nx else player.vx = 0f
+            if (world.isWalkable(player.x, ny, player.radius)) player.y = ny else player.vy = 0f
+
+            player.walkPhase += dt * (moveMag * 0.045f)
+            player.tiltAngle = (player.vx / player.speed) * 6.5f
 
             player.stepSoundTimer -= dt
             if (player.stepSoundTimer <= 0f) {
                 audio.playStepForTile(world.getTileAt(player.x, player.y))
-                player.stepSoundTimer = 0.27f
+                player.stepSoundTimer = 0.25f
             }
+        } else {
+            player.tiltAngle *= (1f - (10f * dt).coerceAtMost(1f))
         }
 
-        // Auto-open Elder dialog once when approaching first time
+        // Elder auto dialog
         if (!hud.talkedToElder && hypot(player.x - elder.x, player.y - elder.y) < 120f) {
             hud.talkedToElder = true
             hud.showNpcDialog = true
@@ -297,31 +324,61 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             audio.playNpcTalk()
         }
 
-        // Collect Relics
+        // Relics
         for (r in relics) {
             if (r.collected) continue
-            r.bobPhase += dt * 3.4f
-            if (hypot(player.x - r.x, player.y - r.y) < player.radius + 42f) {
+            r.bobPhase += dt * 3.5f
+            if (hypot(player.x - r.x, player.y - r.y) < player.radius + 44f) {
                 r.collected = true
                 hud.relicsCollected++
                 hud.score += 200
                 audio.playCollect()
-                particles.burst(r.x, r.y, 24, Color.rgb(255, 214, 72), 240f)
+                particles.burst(r.x, r.y, 26, Color.rgb(255, 214, 72), 250f)
                 LoreData.RELIC_LORE.getOrNull(r.loreIndex)?.let { lore ->
                     hud.activeLoreTitle = lore.title
                     hud.activeLoreText = lore.text
                     hud.loreTimer = 5.4f
                 }
-                if (hud.relicsCollected >= hud.totalRelics) {
-                    audio.playQuestComplete()
-                }
+                if (hud.relicsCollected >= hud.totalRelics) audio.playQuestComplete()
             }
         }
 
-        // Activate Mini-Boss when all relics collected and player nears Altar
+        // Wanted level (GTA stars!) based on nearby chasing enemies / boss
+        var threatCount = 0
+        for (e in enemies) {
+            if (!e.alive) continue
+            if (e.hitFlash > 0f) e.hitFlash -= dt
+            if (e.attackCooldown > 0f) e.attackCooldown -= dt
+            val dist = hypot(player.x - e.x, player.y - e.y)
+            if (dist < 350f) threatCount++
+            val (tx, ty) = if (dist < 350f) player.x to player.y else {
+                e.patrolAngle += dt * 0.9f
+                (e.homeX + cos(e.patrolAngle) * 78f) to (e.homeY + sin(e.patrolAngle) * 78f)
+            }
+            val dx = tx - e.x
+            val dy = ty - e.y
+            val d = hypot(dx, dy)
+            if (d > 6f) {
+                val nx = e.x + (dx / d) * e.speed * dt
+                val ny = e.y + (dy / d) * e.speed * dt
+                if (world.isWalkable(nx, e.y, e.radius * 0.85f)) e.x = nx
+                if (world.isWalkable(e.x, ny, e.radius * 0.85f)) e.y = ny
+            }
+            if (dist < player.radius + e.radius + 10f && e.attackCooldown <= 0f && player.hurtTimer <= 0f && player.dashTimer <= 0f) {
+                player.hp = (player.hp - 12).coerceAtLeast(0)
+                player.hurtTimer = 0.72f
+                e.attackCooldown = 1.1f
+                shakeTime = 0.18f
+                audio.playHit()
+                particles.burst(player.x, player.y, 14, Color.rgb(255, 82, 102), 190f)
+                if (player.hp <= 0) hud.status = GameStatus.GAME_OVER
+            }
+        }
+
+        // Boss AI
         if (hud.relicsCollected >= hud.totalRelics && boss.alive) {
             val dBoss = hypot(player.x - boss.x, player.y - boss.y)
-            if (dBoss < 460f && !boss.active) {
+            if (dBoss < 480f && !boss.active) {
                 boss.active = true
                 if (!boss.roarPlayed) {
                     boss.roarPlayed = true
@@ -330,6 +387,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 audio.updateZoneAmbient(hud.zoneName, true)
             }
             if (boss.active) {
+                threatCount = 3
                 if (boss.hitFlash > 0f) boss.hitFlash -= dt
                 if (boss.attackCooldown > 0f) boss.attackCooldown -= dt
                 val dx = player.x - boss.x
@@ -351,81 +409,50 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 }
             }
         }
+        hud.wantedLevel = threatCount.coerceIn(0, 3)
 
-        // Victory check (requires all 5 relics + boss defeated)
+        // Victory check
         if (hud.relicsCollected >= hud.totalRelics && hud.bossDefeated &&
             hypot(player.x - world.shrineX, player.y - world.shrineY) < world.tileSize * 1.25f
         ) {
             hud.status = GameStatus.VICTORY
             hud.score += 1000
             audio.playVictory()
-            particles.burst(world.shrineX, world.shrineY, 48, Color.rgb(72, 232, 214), 300f)
+            particles.burst(world.shrineX, world.shrineY, 50, Color.rgb(72, 232, 214), 310f)
         }
 
-        // Normal Enemies AI
-        for (e in enemies) {
-            if (!e.alive) continue
-            if (e.hitFlash > 0f) e.hitFlash -= dt
-            if (e.attackCooldown > 0f) e.attackCooldown -= dt
-            val distToPlayer = hypot(player.x - e.x, player.y - e.y)
-            val (tx, ty) = if (distToPlayer < 330f) {
-                player.x to player.y
-            } else {
-                e.patrolAngle += dt * 0.9f
-                (e.homeX + cos(e.patrolAngle) * 76f) to (e.homeY + sin(e.patrolAngle) * 76f)
-            }
-            val dx = tx - e.x
-            val dy = ty - e.y
-            val d = hypot(dx, dy)
-            if (d > 6f) {
-                val nx = e.x + (dx / d) * e.speed * dt
-                val ny = e.y + (dy / d) * e.speed * dt
-                if (world.isWalkable(nx, e.y, e.radius * 0.85f)) e.x = nx
-                if (world.isWalkable(e.x, ny, e.radius * 0.85f)) e.y = ny
-            }
-            if (distToPlayer < player.radius + e.radius + 10f &&
-                e.attackCooldown <= 0f && player.hurtTimer <= 0f && player.dashTimer <= 0f
-            ) {
-                player.hp = (player.hp - 12).coerceAtLeast(0)
-                player.hurtTimer = 0.72f
-                e.attackCooldown = 1.1f
-                shakeTime = 0.18f
-                audio.playHit()
-                particles.burst(player.x, player.y, 14, Color.rgb(255, 82, 102), 190f)
-                if (player.hp <= 0) hud.status = GameStatus.GAME_OVER
-            }
-        }
-
-        updateCamera()
+        // Smooth GTA Camera Lerp with subtle velocity look-ahead
+        val leadX = player.vx * 0.16f
+        val leadY = player.vy * 0.16f
+        val targetX = (player.x + leadX - screenW / 2f).coerceIn(0f, (world.worldWidth - screenW).coerceAtLeast(0f))
+        val targetY = (player.y + leadY - screenH / 2f).coerceIn(0f, (world.worldHeight - screenH).coerceAtLeast(0f))
+        val camSmooth = (9.5f * dt).coerceAtMost(1f)
+        camX += (targetX - camX) * camSmooth
+        camY += (targetY - camY) * camSmooth
     }
 
     private fun performAttack() {
         if (hud.status != GameStatus.PLAYING || player.attackCooldown > 0f) return
         player.attackTimer = 0.22f
-        player.attackCooldown = 0.32f
+        player.attackCooldown = 0.30f
         audio.playAttack()
 
-        val hitX = player.x + player.facingX * 68f
-        val hitY = player.y + player.facingY * 68f
-        particles.burst(hitX, hitY, 10, Color.rgb(63, 214, 200), 170f)
+        val hitX = player.x + player.facingX * 70f
+        val hitY = player.y + player.facingY * 70f
+        particles.burst(hitX, hitY, 12, Color.rgb(63, 214, 200), 180f)
 
-        // Hit normal enemies
         for (e in enemies) {
             if (!e.alive) continue
             if (hypot(e.x - hitX, e.y - hitY) < e.radius + 64f) {
                 e.hp -= 25
                 e.hitFlash = 0.16f
-                val kx = e.x - player.x
-                val ky = e.y - player.y
+                val kx = e.x - player.x; val ky = e.y - player.y
                 val kd = hypot(kx, ky).coerceAtLeast(1f)
-                val nx = e.x + (kx / kd) * 44f
-                val ny = e.y + (ky / kd) * 44f
-                if (world.isWalkable(nx, ny, e.radius * 0.8f)) {
-                    e.x = nx; e.y = ny
-                }
+                val nx = e.x + (kx / kd) * 44f; val ny = e.y + (ky / kd) * 44f
+                if (world.isWalkable(nx, ny, e.radius * 0.8f)) { e.x = nx; e.y = ny }
                 shakeTime = 0.11f
                 audio.playHit()
-                particles.burst(e.x, e.y, 12, Color.rgb(210, 120, 255), 185f)
+                particles.burst(e.x, e.y, 14, Color.rgb(210, 120, 255), 185f)
                 if (e.hp <= 0) {
                     e.alive = false
                     hud.score += 100
@@ -435,23 +462,20 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             }
         }
 
-        // Hit Mini-Boss
-        if (boss.active && boss.alive && hypot(boss.x - hitX, boss.y - hitY) < boss.radius + 72f) {
+        if (boss.active && boss.alive && hypot(boss.x - hitX, boss.y - hitY) < boss.radius + 74f) {
             boss.hp -= 28
             boss.hitFlash = 0.16f
             shakeTime = 0.14f
             audio.playHit()
-            particles.burst(boss.x, boss.y, 16, Color.rgb(112, 244, 232), 220f)
+            particles.burst(boss.x, boss.y, 18, Color.rgb(112, 244, 232), 220f)
             if (boss.hp <= 0) {
-                boss.alive = false
-                boss.active = false
-                hud.bossDefeated = true
-                hud.score += 500
+                boss.alive = false; boss.active = false
+                hud.bossDefeated = true; hud.score += 500
                 audio.playQuestComplete()
                 audio.updateZoneAmbient(hud.zoneName, false)
                 particles.burst(boss.x, boss.y, 44, Color.rgb(245, 197, 66), 280f)
                 hud.activeLoreTitle = "Penjaga Altar Tumbang!"
-                hud.activeLoreText = "Altar Asal-Usul kini terbuka. Melangkahlah ke kristal untuk menyelesaikan kisah!"
+                hud.activeLoreText = "Altar Asal-Usul terbuka! Masuki cahaya kristal untuk menamatkan misi."
                 hud.loreTimer = 6.0f
             }
         }
@@ -461,16 +485,9 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         if (hud.status != GameStatus.PLAYING || player.dashCooldown > 0f || player.energy < 30f) return
         player.energy -= 30f
         player.dashTimer = 0.18f
-        player.dashCooldown = 0.85f
+        player.dashCooldown = 0.80f
         audio.playDash()
-        particles.burst(player.x, player.y, 14, Color.rgb(245, 197, 66), 160f)
-    }
-
-    private fun updateCamera() {
-        val targetX = player.x - screenW / 2f
-        val targetY = player.y - screenH / 2f
-        camX = targetX.coerceIn(0f, (world.worldWidth - screenW).coerceAtLeast(0f))
-        camY = targetY.coerceIn(0f, (world.worldHeight - screenH).coerceAtLeast(0f))
+        particles.burst(player.x, player.y, 16, Color.rgb(245, 197, 66), 175f)
     }
 
     private fun drawFrame() {
@@ -482,36 +499,43 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             val cx = camX + sx
             val cy = camY + sy
 
-            canvas.drawColor(Color.rgb(13, 38, 43))
+            canvas.drawColor(Color.rgb(12, 34, 40))
 
             val ts = world.tileSize
             val startCol = (cx / ts).toInt().coerceAtLeast(0)
             val endCol = ((cx + screenW) / ts).toInt().coerceAtMost(world.cols - 1)
             val startRow = (cy / ts).toInt().coerceAtLeast(0)
             val endRow = ((cy + screenH) / ts).toInt().coerceAtMost(world.rows - 1)
-            val waterFrame = if (((animTime * 2.2f).toInt() % 2) == 0) texWater1 else texWater2
+            val waterFrame = if (((animTime * 2.4f).toInt() % 2) == 0) texWater1 else texWater2
 
             for (r in startRow..endRow) {
                 for (c in startCol..endCol) {
-                    val bmp = when (world.tiles[r][c]) {
+                    val t = world.tiles[r][c]
+                    val bmp = when (t) {
                         TileType.GRASS -> texGrass
                         TileType.SAND -> texSand
                         TileType.WATER -> waterFrame
                         TileType.STONE_PATH -> texStone
                         TileType.SAVANA -> texSavana
                         TileType.WOODEN_DOCK -> texDock
+                        TileType.ASPHALT -> texAsphalt
                     }
-                    canvas.drawBitmap(bmp, c * ts - cx, r * ts - cy, paint)
+                    val dx = c * ts - cx
+                    val dy = r * ts - cy
+                    canvas.drawBitmap(bmp, dx, dy, paint)
+                    // Subtle GTA road dashed yellow center line on horizontal road
+                    if (t == TileType.ASPHALT && r == 14 && c % 2 == 0) {
+                        paint.color = Color.argb(185, 245, 206, 84)
+                        canvas.drawRect(dx + 16f, dy + ts - 6f, dx + ts - 16f, dy + ts + 2f, paint)
+                    }
                 }
             }
 
-            // NPC Tetua Pesisir
-            val ex0 = elder.x - cx
-            val ey0 = elder.y - cy
+            // Elder NPC
+            val ex0 = elder.x - cx; val ey0 = elder.y - cy
             canvas.drawBitmap(texElder, ex0 - texElder.width / 2f, ey0 - texElder.height / 2f, paint)
-            smallTextPaint.textSize = 20f
-            smallTextPaint.textAlign = Paint.Align.CENTER
-            canvas.drawText(elder.name, ex0, ey0 - 52f, smallTextPaint)
+            smallTextPaint.textSize = 20f; smallTextPaint.textAlign = Paint.Align.CENTER
+            canvas.drawText(elder.name, ex0, ey0 - 54f, smallTextPaint)
             smallTextPaint.textAlign = Paint.Align.LEFT
 
             // Relics
@@ -523,8 +547,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
             // Props
             for (p in world.props) {
-                val px = p.x - cx
-                val py = p.y - cy
+                val px = p.x - cx; val py = p.y - cy
                 if (px < -180f || px > screenW + 180f || py < -180f || py > screenH + 180f) continue
                 val bmp = when (p.type) {
                     PropType.TREE -> texTree
@@ -532,8 +555,8 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                     PropType.SHRINE -> texShrine
                 }
                 if (p.type == PropType.SHRINE && hud.relicsCollected >= hud.totalRelics) {
-                    paint.color = if (hud.bossDefeated) Color.argb(120, 72, 240, 224) else Color.argb(95, 198, 92, 255)
-                    canvas.drawCircle(px, py, 82f + sin(animTime * 5f) * 14f, paint)
+                    paint.color = if (hud.bossDefeated) Color.argb(125, 72, 240, 224) else Color.argb(95, 198, 92, 255)
+                    canvas.drawCircle(px, py, 84f + sin(animTime * 5f) * 14f, paint)
                 }
                 canvas.drawBitmap(bmp, px - bmp.width / 2f, py - bmp.height / 2f, paint)
             }
@@ -541,15 +564,13 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             // Enemies
             for (e in enemies) {
                 if (!e.alive) continue
-                val ex = e.x - cx
-                val ey = e.y - cy
+                val ex = e.x - cx; val ey = e.y - cy
                 if (e.hitFlash > 0f) {
                     paint.color = Color.argb(185, 255, 255, 255)
                     canvas.drawCircle(ex, ey, e.radius + 9f, paint)
                 }
                 canvas.drawBitmap(texEnemy, ex - texEnemy.width / 2f, ey - texEnemy.height / 2f, paint)
-                val bw = 58f
-                val ratio = (e.hp.toFloat() / e.maxHp).coerceIn(0f, 1f)
+                val bw = 58f; val ratio = (e.hp.toFloat() / e.maxHp).coerceIn(0f, 1f)
                 paint.color = Color.argb(190, 18, 18, 22)
                 canvas.drawRect(ex - bw / 2f, ey - 52f, ex + bw / 2f, ey - 44f, paint)
                 paint.color = Color.rgb(232, 91, 91)
@@ -558,8 +579,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
             // Mini-Boss
             if (boss.alive && (boss.active || hud.relicsCollected >= hud.totalRelics)) {
-                val bx = boss.x - cx
-                val by = boss.y - cy
+                val bx = boss.x - cx; val by = boss.y - cy
                 val hover = sin(animTime * 3.0f) * 6f
                 if (boss.hitFlash > 0f) {
                     paint.color = Color.argb(195, 255, 255, 255)
@@ -568,28 +588,35 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 canvas.drawBitmap(texBoss, bx - texBoss.width / 2f, by - texBoss.height / 2f + hover, paint)
             }
 
+            // Attack Arc
             if (player.attackTimer > 0f) {
-                val ax = player.x + player.facingX * 60f - cx
-                val ay = player.y + player.facingY * 60f - cy
-                paint.color = Color.argb(170, 112, 244, 232)
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = 10f
-                canvas.drawCircle(ax, ay, 52f, paint)
-                paint.style = Paint.Style.FILL
+                val ax = player.x + player.facingX * 62f - cx
+                val ay = player.y + player.facingY * 62f - cy
+                paint.color = Color.argb(175, 112, 244, 232)
+                paint.style = Paint.Style.STROKE; paint.strokeWidth = 10f
+                canvas.drawCircle(ax, ay, 54f, paint); paint.style = Paint.Style.FILL
             }
 
+            // Hero with smooth bobbing & velocity tilt (120 FPS animation!)
             val plx = player.x - cx
             val ply = player.y - cy
-            drawCompassArrow(canvas, plx, ply)
-
+            val moveBob = sin(player.walkPhase * 2f) * (hypot(player.vx, player.vy) / player.speed * 4.5f).coerceAtMost(5.5f)
+            if (player.dashTimer > 0f) {
+                paint.alpha = 90
+                canvas.drawBitmap(texPlayer, plx - player.vx * 0.03f - texPlayer.width / 2f, ply - player.vy * 0.03f - texPlayer.height / 2f, paint)
+            }
             paint.alpha = if (player.hurtTimer > 0f && ((player.hurtTimer * 16).toInt() % 2 == 0)) 145 else 255
-            canvas.drawBitmap(texPlayer, plx - texPlayer.width / 2f, ply - texPlayer.height / 2f, paint)
+            canvas.save()
+            canvas.translate(plx, ply + moveBob)
+            canvas.rotate(player.tiltAngle)
+            canvas.drawBitmap(texPlayer, -texPlayer.width / 2f, -texPlayer.height / 2f, paint)
+            canvas.restore()
             paint.alpha = 255
 
             particles.draw(canvas, cx, cy, screenW, screenH)
 
-            // Dynamic Day -> Dusk -> Night tint cycle (90s full cycle)
-            val cycle = (sin(animTime / 14.3f) * 0.5f + 0.5f)
+            // Dynamic Day -> Dusk -> Night cycle
+            val cycle = sin(animTime / 14.3f) * 0.5f + 0.5f
             if (cycle > 0.55f) {
                 val nightAlpha = ((cycle - 0.55f) / 0.45f * 68f).toInt().coerceIn(0, 68)
                 canvas.drawColor(Color.argb(nightAlpha, 12, 22, 48))
@@ -597,12 +624,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
 
             vignettePaint?.let { canvas.drawRect(0f, 0f, screenW, screenH, it) }
 
-            drawHud(canvas)
-            drawMinimap(canvas)
+            drawGtaHud(canvas)
+            drawGtaRadar(canvas)
 
-            if (boss.active && boss.alive) {
-                drawBossBar(canvas)
-            }
+            if (boss.active && boss.alive) drawBossBar(canvas)
 
             if (hud.showNpcDialog) {
                 drawNpcDialog(canvas)
@@ -623,131 +648,154 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         }
     }
 
+    private fun drawGtaRadar(canvas: Canvas) {
+        val radius = 78f
+        val rcx = screenW - radius - 26f
+        val rcy = muteBtn.bottom + radius + 16f
+
+        paint.color = Color.argb(215, 8, 20, 26)
+        canvas.drawCircle(rcx, rcy, radius + 6f, paint)
+
+        canvas.save()
+        radarPath.reset()
+        radarPath.addCircle(rcx, rcy, radius, Path.Direction.CW)
+        canvas.clipPath(radarPath)
+
+        val scale = 0.085f
+        val ts = world.tileSize * scale
+        for (r in 0 until world.rows) {
+            for (c in 0 until world.cols) {
+                val sx = rcx + (c * world.tileSize - player.x) * scale
+                val sy = rcy + (r * world.tileSize - player.y) * scale
+                if (sx < rcx - radius - ts || sx > rcx + radius + ts || sy < rcy - radius - ts || sy > rcy + radius + ts) continue
+                paint.color = when (world.tiles[r][c]) {
+                    TileType.WATER -> Color.rgb(20, 88, 122)
+                    TileType.SAND -> Color.rgb(206, 178, 118)
+                    TileType.STONE_PATH -> Color.rgb(122, 120, 112)
+                    TileType.SAVANA -> Color.rgb(126, 134, 62)
+                    TileType.WOODEN_DOCK -> Color.rgb(128, 94, 66)
+                    TileType.ASPHALT -> Color.rgb(74, 76, 80)
+                    TileType.GRASS -> Color.rgb(38, 102, 54)
+                }
+                canvas.drawRect(sx, sy, sx + ts + 1f, sy + ts + 1f, paint)
+            }
+        }
+
+        // GPS Line to nearest objective (GTA yellow/teal route!)
+        val nextRelic = relics.filter { !it.collected }.minByOrNull { hypot(it.x - player.x, it.y - player.y) }
+        val tx = nextRelic?.x ?: world.shrineX
+        val ty = nextRelic?.y ?: world.shrineY
+        val gx = rcx + (tx - player.x) * scale
+        val gy = rcy + (ty - player.y) * scale
+        paint.color = if (nextRelic != null) Color.argb(230, 255, 214, 68) else Color.argb(235, 72, 240, 226)
+        paint.strokeWidth = 3.5f
+        canvas.drawLine(rcx, rcy, gx, gy, paint)
+
+        // Relics & Enemies dots
+        for (r in relics) {
+            if (r.collected) continue
+            paint.color = Color.rgb(255, 220, 72)
+            canvas.drawCircle(rcx + (r.x - player.x) * scale, rcy + (r.y - player.y) * scale, 4.2f, paint)
+        }
+        paint.color = Color.rgb(240, 76, 92)
+        for (e in enemies) {
+            if (!e.alive) continue
+            canvas.drawCircle(rcx + (e.x - player.x) * scale, rcy + (e.y - player.y) * scale, 3.2f, paint)
+        }
+        // Center Player Arrow
+        paint.color = Color.WHITE
+        canvas.drawCircle(rcx, rcy, 5f, paint)
+        canvas.restore()
+
+        // Sleek radar outer ring
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 4f
+        paint.color = Color.argb(220, 72, 228, 214)
+        canvas.drawCircle(rcx, rcy, radius, paint)
+        paint.style = Paint.Style.FILL
+    }
+
+    private fun drawGtaHud(canvas: Canvas) {
+        paint.color = Color.argb(195, 8, 22, 28)
+        canvas.drawRoundRect(24f, 24f, 430f, 162f, 16f, 16f, paint)
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 2f; paint.color = Color.argb(165, 245, 197, 66)
+        canvas.drawRoundRect(24f, 24f, 430f, 162f, 16f, 16f, paint); paint.style = Paint.Style.FILL
+
+        val hpRatio = (player.hp.toFloat() / player.maxHp).coerceIn(0f, 1f)
+        paint.color = Color.rgb(42, 24, 28)
+        canvas.drawRoundRect(40f, 40f, 296f, 66f, 7f, 7f, paint)
+        paint.color = Color.rgb(72, 214, 122)
+        canvas.drawRoundRect(40f, 40f, 40f + 256f * hpRatio, 66f, 7f, 7f, paint)
+        smallTextPaint.textSize = 19f
+        canvas.drawText("HP ${player.hp}/${player.maxHp}  •  ${hud.currentFps} FPS", 48f, 59f, smallTextPaint)
+
+        val enRatio = (player.energy / player.maxEnergy).coerceIn(0f, 1f)
+        paint.color = Color.rgb(20, 44, 52)
+        canvas.drawRoundRect(40f, 74f, 296f, 92f, 6f, 6f, paint)
+        paint.color = Color.rgb(63, 214, 232)
+        canvas.drawRoundRect(40f, 74f, 40f + 256f * enRatio, 92f, 6f, 6f, paint)
+
+        // Wanted / Alert Stars (GTA Style!)
+        val starStart = 312f
+        for (i in 0 until 3) {
+            paint.color = if (i < hud.wantedLevel) Color.rgb(255, 214, 62) else Color.argb(90, 150, 160, 165)
+            canvas.drawCircle(starStart + i * 32f, 66f, 11f, paint)
+        }
+
+        smallTextPaint.textSize = 22f
+        canvas.drawText("Batu: ${hud.relicsCollected}/${hud.totalRelics}  •  Skor: ${hud.score}", 40f, 124f, smallTextPaint)
+        smallTextPaint.textSize = 19f
+        canvas.drawText(hud.zoneName, 40f, 150f, smallTextPaint)
+
+        // Radio Station Switcher Pill
+        paint.color = Color.argb(195, 10, 26, 34)
+        canvas.drawRoundRect(radioBtn, 12f, 12f, paint)
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 2f; paint.color = Color.rgb(72, 228, 214)
+        canvas.drawRoundRect(radioBtn, 12f, 12f, paint); paint.style = Paint.Style.FILL
+        smallTextPaint.textSize = 19f
+        canvas.drawText("RADIO: ${hud.radioLabel}", radioBtn.left + 14f, radioBtn.centerY() + 6f, smallTextPaint)
+
+        // Top-right buttons
+        canvas.drawBitmap(if (audio.isMuted) uiSoundOff else uiSoundOn, muteBtn.left, muteBtn.top, null)
+        paint.color = Color.argb(190, 14, 38, 44)
+        canvas.drawRoundRect(pauseBtn, 12f, 12f, paint)
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 2f; paint.color = Color.rgb(245, 197, 66)
+        canvas.drawRoundRect(pauseBtn, 12f, 12f, paint); paint.style = Paint.Style.FILL
+        smallTextPaint.textAlign = Paint.Align.CENTER; smallTextPaint.textSize = 22f
+        canvas.drawText("||", pauseBtn.centerX(), pauseBtn.centerY() + 8f, smallTextPaint)
+
+        paint.color = Color.argb(190, 14, 38, 44)
+        canvas.drawRoundRect(loreBtn, 12f, 12f, paint)
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 2f; paint.color = Color.rgb(72, 228, 214)
+        canvas.drawRoundRect(loreBtn, 12f, 12f, paint); paint.style = Paint.Style.FILL
+        smallTextPaint.textSize = 19f
+        canvas.drawText("LORE", loreBtn.centerX(), loreBtn.centerY() + 7f, smallTextPaint)
+        smallTextPaint.textAlign = Paint.Align.LEFT
+
+        if (hud.loreTimer > 0f && hud.activeLoreTitle.isNotEmpty() && !hud.showLoreBook && !hud.showNpcDialog) {
+            val box = RectF(28f, 240f, screenW - 220f, 344f)
+            paint.color = Color.argb(225, 12, 34, 40)
+            canvas.drawRoundRect(box, 14f, 14f, paint)
+            paint.style = Paint.Style.STROKE; paint.strokeWidth = 2.5f; paint.color = Color.rgb(245, 197, 66)
+            canvas.drawRoundRect(box, 14f, 14f, paint); paint.style = Paint.Style.FILL
+            textPaint.textSize = 24f; textPaint.color = Color.rgb(245, 197, 66)
+            canvas.drawText(hud.activeLoreTitle, box.left + 20f, box.top + 38f, textPaint)
+            textPaint.color = Color.WHITE; smallTextPaint.textSize = 19f
+            canvas.drawText(hud.activeLoreText, box.left + 20f, box.top + 74f, smallTextPaint)
+        }
+    }
+
     private fun drawBossBar(canvas: Canvas) {
-        val barW = (screenW - 140f).coerceAtMost(580f)
+        val barW = (screenW - 140f).coerceAtMost(560f)
         val left = (screenW - barW) / 2f
-        val top = 188f
+        val top = 264f
         paint.color = Color.argb(215, 16, 12, 26)
         canvas.drawRoundRect(left - 8f, top - 28f, left + barW + 8f, top + 28f, 12f, 12f, paint)
         val ratio = (boss.hp.toFloat() / boss.maxHp).coerceIn(0f, 1f)
         paint.color = Color.rgb(174, 72, 238)
         canvas.drawRoundRect(left, top, left + barW * ratio, top + 20f, 8f, 8f, paint)
-        smallTextPaint.textSize = 20f
-        smallTextPaint.textAlign = Paint.Align.CENTER
+        smallTextPaint.textSize = 20f; smallTextPaint.textAlign = Paint.Align.CENTER
         canvas.drawText("PENJAGA ALTAR  (${boss.hp}/${boss.maxHp})", screenW / 2f, top - 6f, smallTextPaint)
         smallTextPaint.textAlign = Paint.Align.LEFT
-    }
-
-    private fun drawCompassArrow(canvas: Canvas, plx: Float, ply: Float) {
-        val nextRelic = relics.filter { !it.collected }.minByOrNull { hypot(it.x - player.x, it.y - player.y) }
-        val targetX = nextRelic?.x ?: world.shrineX
-        val targetY = nextRelic?.y ?: world.shrineY
-        val dist = hypot(targetX - player.x, targetY - player.y)
-        if (dist < 110f) return
-        val angle = atan2(targetY - player.y, targetX - player.x)
-        val ax = plx + cos(angle) * 66f
-        val ay = ply + sin(angle) * 66f
-        paint.color = if (nextRelic != null) Color.argb(220, 245, 197, 66) else Color.argb(230, 72, 232, 214)
-        canvas.drawCircle(ax, ay, 8.5f, paint)
-    }
-
-    private fun drawMinimap(canvas: Canvas) {
-        val mapW = 148f
-        val mapH = mapW * (world.rows.toFloat() / world.cols)
-        val left = screenW - mapW - 24f
-        val top = muteBtn.bottom + 14f
-
-        paint.color = Color.argb(180, 8, 22, 26)
-        canvas.drawRoundRect(left - 6f, top - 6f, left + mapW + 6f, top + mapH + 6f, 12f, 12f, paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 2f
-        paint.color = Color.argb(190, 72, 228, 214)
-        canvas.drawRoundRect(left - 6f, top - 6f, left + mapW + 6f, top + mapH + 6f, 12f, 12f, paint)
-        paint.style = Paint.Style.FILL
-
-        val cw = mapW / world.cols
-        val ch = mapH / world.rows
-        for (r in 0 until world.rows) {
-            for (c in 0 until world.cols) {
-                paint.color = when (world.tiles[r][c]) {
-                    TileType.WATER -> Color.rgb(24, 96, 128)
-                    TileType.SAND -> Color.rgb(212, 184, 124)
-                    TileType.STONE_PATH -> Color.rgb(138, 134, 124)
-                    TileType.SAVANA -> Color.rgb(132, 138, 68)
-                    TileType.WOODEN_DOCK -> Color.rgb(134, 102, 74)
-                    TileType.GRASS -> Color.rgb(42, 108, 58)
-                }
-                canvas.drawRect(left + c * cw, top + r * ch, left + (c + 1) * cw, top + (r + 1) * ch, paint)
-            }
-        }
-        paint.color = Color.rgb(255, 216, 72)
-        for (r in relics) {
-            if (r.collected) continue
-            canvas.drawCircle(left + (r.x / world.worldWidth) * mapW, top + (r.y / world.worldHeight) * mapH, 3.6f, paint)
-        }
-        paint.color = Color.rgb(72, 240, 226)
-        canvas.drawCircle(left + (world.shrineX / world.worldWidth) * mapW, top + (world.shrineY / world.worldHeight) * mapH, 4.4f, paint)
-        paint.color = Color.WHITE
-        canvas.drawCircle(left + (player.x / world.worldWidth) * mapW, top + (player.y / world.worldHeight) * mapH, 4f, paint)
-    }
-
-    private fun drawHud(canvas: Canvas) {
-        paint.color = Color.argb(185, 8, 26, 30)
-        canvas.drawRoundRect(24f, 24f, 444f, 168f, 18f, 18f, paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 2f
-        paint.color = Color.argb(150, 245, 197, 66)
-        canvas.drawRoundRect(24f, 24f, 444f, 168f, 18f, 18f, paint)
-        paint.style = Paint.Style.FILL
-
-        val hpRatio = (player.hp.toFloat() / player.maxHp).coerceIn(0f, 1f)
-        paint.color = Color.rgb(48, 28, 30)
-        canvas.drawRoundRect(42f, 42f, 310f, 68f, 8f, 8f, paint)
-        paint.color = Color.rgb(232, 91, 91)
-        canvas.drawRoundRect(42f, 42f, 42f + 268f * hpRatio, 68f, 8f, 8f, paint)
-        smallTextPaint.textSize = 20f
-        canvas.drawText("DARAH ${player.hp}/${player.maxHp}", 54f, 62f, smallTextPaint)
-
-        val enRatio = (player.energy / player.maxEnergy).coerceIn(0f, 1f)
-        paint.color = Color.rgb(22, 48, 52)
-        canvas.drawRoundRect(42f, 78f, 310f, 98f, 8f, 8f, paint)
-        paint.color = Color.rgb(63, 214, 200)
-        canvas.drawRoundRect(42f, 78f, 42f + 268f * enRatio, 98f, 8f, 8f, paint)
-
-        smallTextPaint.textSize = 23f
-        canvas.drawText("Batu: ${hud.relicsCollected}/${hud.totalRelics}  •  Skor: ${hud.score}", 42f, 128f, smallTextPaint)
-        smallTextPaint.textSize = 20f
-        canvas.drawText("Wilayah: ${hud.zoneName}", 42f, 155f, smallTextPaint)
-
-        // Tombol Suara, Pause, Buku Lore
-        canvas.drawBitmap(if (audio.isMuted) uiSoundOff else uiSoundOn, muteBtn.left, muteBtn.top, null)
-
-        paint.color = Color.argb(190, 14, 38, 44)
-        canvas.drawRoundRect(pauseBtn, 14f, 14f, paint)
-        paint.style = Paint.Style.STROKE; paint.strokeWidth = 2.5f; paint.color = Color.rgb(245, 197, 66)
-        canvas.drawRoundRect(pauseBtn, 14f, 14f, paint); paint.style = Paint.Style.FILL
-        smallTextPaint.textAlign = Paint.Align.CENTER; smallTextPaint.textSize = 24f
-        canvas.drawText("||", pauseBtn.centerX(), pauseBtn.centerY() + 8f, smallTextPaint)
-
-        paint.color = Color.argb(190, 14, 38, 44)
-        canvas.drawRoundRect(loreBtn, 14f, 14f, paint)
-        paint.style = Paint.Style.STROKE; paint.strokeWidth = 2.5f; paint.color = Color.rgb(72, 228, 214)
-        canvas.drawRoundRect(loreBtn, 14f, 14f, paint); paint.style = Paint.Style.FILL
-        smallTextPaint.textSize = 21f
-        canvas.drawText("LORE", loreBtn.centerX(), loreBtn.centerY() + 7f, smallTextPaint)
-        smallTextPaint.textAlign = Paint.Align.LEFT
-
-        if (hud.loreTimer > 0f && hud.activeLoreTitle.isNotEmpty() && !hud.showLoreBook && !hud.showNpcDialog) {
-            val box = RectF(28f, 232f, screenW - 28f, 344f)
-            paint.color = Color.argb(225, 12, 34, 40)
-            canvas.drawRoundRect(box, 16f, 16f, paint)
-            paint.style = Paint.Style.STROKE; paint.strokeWidth = 3f; paint.color = Color.rgb(245, 197, 66)
-            canvas.drawRoundRect(box, 16f, 16f, paint); paint.style = Paint.Style.FILL
-            textPaint.textSize = 26f; textPaint.color = Color.rgb(245, 197, 66)
-            canvas.drawText(hud.activeLoreTitle, 52f, 272f, textPaint)
-            textPaint.color = Color.WHITE; smallTextPaint.textSize = 21f
-            canvas.drawText(hud.activeLoreText, 52f, 310f, smallTextPaint)
-        }
     }
 
     private fun drawNpcDialog(canvas: Canvas) {
@@ -756,31 +804,23 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         canvas.drawRoundRect(box, 20f, 20f, paint)
         paint.style = Paint.Style.STROKE; paint.strokeWidth = 3.5f; paint.color = Color.rgb(245, 197, 66)
         canvas.drawRoundRect(box, 20f, 20f, paint); paint.style = Paint.Style.FILL
-
         textPaint.textSize = 26f; textPaint.color = Color.rgb(245, 197, 66)
         canvas.drawText("Tetua Pesisir", box.left + 32f, box.top + 44f, textPaint)
-        textPaint.color = Color.WHITE
-        smallTextPaint.textSize = 22f
+        textPaint.color = Color.WHITE; smallTextPaint.textSize = 22f
         val msg = elderMessages.getOrElse(hud.npcMessageIndex) { elderMessages.last() }
-        val split = msg.chunked(46)
-        split.forEachIndexed { idx, line ->
-            canvas.drawText(line.trim(), box.left + 32f, box.top + 84f + idx * 30f, smallTextPaint)
-        }
-
+        msg.chunked(46).forEachIndexed { idx, line -> canvas.drawText(line.trim(), box.left + 32f, box.top + 84f + idx * 30f, smallTextPaint) }
         paint.color = Color.rgb(217, 168, 44)
         canvas.drawRoundRect(npcDialogCloseBtn, 14f, 14f, paint)
         textPaint.textAlign = Paint.Align.CENTER; textPaint.textSize = 24f; textPaint.color = Color.rgb(16, 32, 34)
-        val lbl = if (hud.npcMessageIndex < elderMessages.lastIndex) "LANJUT" else "MENGERTI"
-        canvas.drawText(lbl, npcDialogCloseBtn.centerX(), npcDialogCloseBtn.centerY() + 8f, textPaint)
+        canvas.drawText(if (hud.npcMessageIndex < elderMessages.lastIndex) "LANJUT" else "MENGERTI", npcDialogCloseBtn.centerX(), npcDialogCloseBtn.centerY() + 8f, textPaint)
         textPaint.color = Color.WHITE; textPaint.textAlign = Paint.Align.LEFT
     }
 
     private fun drawLoreBookOverlay(canvas: Canvas) {
-        canvas.drawColor(Color.argb(200, 6, 18, 22))
+        canvas.drawColor(Color.argb(205, 6, 18, 22))
         textPaint.textAlign = Paint.Align.CENTER; textPaint.textSize = 40f; textPaint.color = Color.rgb(245, 197, 66)
         canvas.drawText("BUKU LORE ASAL-USUL", screenW / 2f, 210f, textPaint)
         textPaint.color = Color.WHITE; textPaint.textAlign = Paint.Align.LEFT
-
         LoreData.RELIC_LORE.forEachIndexed { idx, lore ->
             val unlocked = idx < hud.relicsCollected
             val top = 260f + idx * 170f
@@ -790,15 +830,12 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             paint.style = Paint.Style.STROKE; paint.strokeWidth = 2f
             paint.color = if (unlocked) Color.rgb(245, 197, 66) else Color.rgb(72, 92, 96)
             canvas.drawRoundRect(card, 16f, 16f, paint); paint.style = Paint.Style.FILL
-
             textPaint.textSize = 26f
             textPaint.color = if (unlocked) Color.rgb(245, 197, 66) else Color.rgb(140, 160, 162)
             canvas.drawText(if (unlocked) lore.title else "??? (Belum Ditemukan)", card.left + 26f, card.top + 46f, textPaint)
             smallTextPaint.textSize = 21f
-            val desc = if (unlocked) lore.text else "Jelajahi Tanah Laut untuk menemukan Batu Asal-Usul ini."
-            desc.chunked(46).forEachIndexed { li, line ->
-                canvas.drawText(line.trim(), card.left + 26f, card.top + 86f + li * 28f, smallTextPaint)
-            }
+            (if (unlocked) lore.text else "Jelajahi Tanah Laut untuk menemukan Batu Asal-Usul ini.")
+                .chunked(46).forEachIndexed { li, line -> canvas.drawText(line.trim(), card.left + 26f, card.top + 86f + li * 28f, smallTextPaint) }
         }
         textPaint.color = Color.WHITE; textPaint.textAlign = Paint.Align.CENTER; textPaint.textSize = 24f
         canvas.drawText("Ketuk di mana saja untuk menutup", screenW / 2f, screenH - 80f, textPaint)
@@ -809,16 +846,11 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         canvas.drawColor(Color.argb(185, 6, 18, 22))
         textPaint.textAlign = Paint.Align.CENTER; textPaint.textSize = 52f; textPaint.color = Color.rgb(245, 197, 66)
         canvas.drawText("DIJEDA", screenW / 2f, screenH / 2f - 110f, textPaint)
-
-        paint.color = Color.rgb(217, 168, 44)
-        canvas.drawRoundRect(resumeBtn, 16f, 16f, paint)
+        paint.color = Color.rgb(217, 168, 44); canvas.drawRoundRect(resumeBtn, 16f, 16f, paint)
         textPaint.textSize = 28f; textPaint.color = Color.rgb(16, 32, 34)
         canvas.drawText("LANJUTKAN", resumeBtn.centerX(), resumeBtn.centerY() + 10f, textPaint)
-
-        paint.color = Color.rgb(34, 68, 74)
-        canvas.drawRoundRect(menuBtn, 16f, 16f, paint)
-        textPaint.color = Color.WHITE
-        canvas.drawText("MENU UTAMA", menuBtn.centerX(), menuBtn.centerY() + 10f, textPaint)
+        paint.color = Color.rgb(34, 68, 74); canvas.drawRoundRect(menuBtn, 16f, 16f, paint)
+        textPaint.color = Color.WHITE; canvas.drawText("MENU UTAMA", menuBtn.centerX(), menuBtn.centerY() + 10f, textPaint)
         textPaint.textAlign = Paint.Align.LEFT
     }
 
@@ -826,14 +858,10 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         canvas.drawColor(Color.argb(180, 5, 16, 18))
         textPaint.textAlign = Paint.Align.CENTER; textPaint.textSize = 52f
         textPaint.color = if (hud.status == GameStatus.VICTORY) Color.rgb(245, 197, 66) else Color.rgb(232, 91, 91)
-        val title = if (hud.status == GameStatus.VICTORY) "ASAL-USUL TERBONGKAR!" else "PERJALANAN TERHENTI"
-        canvas.drawText(title, screenW / 2f, screenH / 2f - 60f, textPaint)
-
+        canvas.drawText(if (hud.status == GameStatus.VICTORY) "ASAL-USUL TERBONGKAR!" else "PERJALANAN TERHENTI", screenW / 2f, screenH / 2f - 60f, textPaint)
         textPaint.textSize = 30f; textPaint.color = Color.WHITE
         canvas.drawText("Skor Akhir: ${hud.score}  •  Batu: ${hud.relicsCollected}/${hud.totalRelics}", screenW / 2f, screenH / 2f + 10f, textPaint)
-
-        paint.color = Color.rgb(217, 168, 44)
-        canvas.drawRoundRect(restartBtn, 16f, 16f, paint)
+        paint.color = Color.rgb(217, 168, 44); canvas.drawRoundRect(restartBtn, 16f, 16f, paint)
         textPaint.textSize = 30f; textPaint.color = Color.rgb(16, 32, 34)
         canvas.drawText("MAIN LAGI", restartBtn.centerX(), restartBtn.centerY() + 10f, textPaint)
         textPaint.color = Color.WHITE; textPaint.textAlign = Paint.Align.LEFT
@@ -842,76 +870,35 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val actionIndex = event.actionIndex
         val pointerId = event.getPointerId(actionIndex)
-        val x = event.getX(actionIndex)
-        val y = event.getY(actionIndex)
-
+        val x = event.getX(actionIndex); val y = event.getY(actionIndex)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (hud.showNpcDialog) {
                     if (npcDialogCloseBtn.contains(x, y)) {
                         audio.playButton()
-                        if (hud.npcMessageIndex < elderMessages.lastIndex) {
-                            hud.npcMessageIndex++
-                        } else {
-                            hud.showNpcDialog = false
-                        }
+                        if (hud.npcMessageIndex < elderMessages.lastIndex) hud.npcMessageIndex++ else hud.showNpcDialog = false
                     }
                     return true
                 }
-                if (hud.showLoreBook) {
-                    hud.showLoreBook = false
-                    audio.playButton()
-                    return true
-                }
+                if (hud.showLoreBook) { hud.showLoreBook = false; audio.playButton(); return true }
                 if (hud.status == GameStatus.PAUSED) {
-                    if (resumeBtn.contains(x, y)) {
-                        hud.status = GameStatus.PLAYING
-                        audio.playButton()
-                    } else if (menuBtn.contains(x, y)) {
-                        audio.playButton()
-                        (context as? Activity)?.finish()
-                    }
+                    if (resumeBtn.contains(x, y)) { hud.status = GameStatus.PLAYING; audio.playButton() }
+                    else if (menuBtn.contains(x, y)) { audio.playButton(); (context as? Activity)?.finish() }
                     return true
                 }
-                if (muteBtn.contains(x, y)) {
-                    audio.toggleMute()
-                    return true
-                }
-                if (pauseBtn.contains(x, y) && hud.status == GameStatus.PLAYING) {
-                    hud.status = GameStatus.PAUSED
-                    audio.playButton()
-                    return true
-                }
-                if (loreBtn.contains(x, y) && hud.status == GameStatus.PLAYING) {
-                    hud.showLoreBook = true
-                    audio.playLoreOpen()
-                    return true
-                }
-                if (hud.status != GameStatus.PLAYING) {
-                    if (restartBtn.contains(x, y)) {
-                        audio.playButton()
-                        resetWorld()
-                    }
-                    return true
-                }
-                if (attackBtn.contains(x, y)) {
-                    performAttack()
-                    return true
-                }
-                if (dashBtn.contains(x, y)) {
-                    performDash()
-                    return true
-                }
+                if (radioBtn.contains(x, y)) { hud.radioLabel = audio.cycleRadio(); return true }
+                if (muteBtn.contains(x, y)) { audio.toggleMute(); return true }
+                if (pauseBtn.contains(x, y) && hud.status == GameStatus.PLAYING) { hud.status = GameStatus.PAUSED; audio.playButton(); return true }
+                if (loreBtn.contains(x, y) && hud.status == GameStatus.PLAYING) { hud.showLoreBook = true; audio.playLoreOpen(); return true }
+                if (hud.status != GameStatus.PLAYING) { if (restartBtn.contains(x, y)) { audio.playButton(); resetWorld() }; return true }
+                if (attackBtn.contains(x, y)) { performAttack(); return true }
+                if (dashBtn.contains(x, y)) { performDash(); return true }
                 joystick.handleDown(pointerId, x, y)
             }
             MotionEvent.ACTION_MOVE -> {
-                for (i in 0 until event.pointerCount) {
-                    joystick.handleMove(event.getPointerId(i), event.getX(i), event.getY(i))
-                }
+                for (i in 0 until event.pointerCount) joystick.handleMove(event.getPointerId(i), event.getX(i), event.getY(i))
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-                joystick.handleUp(pointerId)
-            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> joystick.handleUp(pointerId)
         }
         return true
     }

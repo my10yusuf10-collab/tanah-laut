@@ -21,5 +21,8 @@ data class HudState(
     var showNpcDialog: Boolean = false,
     var npcMessageIndex: Int = 0,
     var talkedToElder: Boolean = false,
+    var wantedLevel: Int = 0,
+    var radioLabel: String = "AUTO AMBIENT",
+    var currentFps: Int = 0,
     var status: GameStatus = GameStatus.PLAYING
 )

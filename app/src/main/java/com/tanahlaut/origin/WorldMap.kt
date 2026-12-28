@@ -6,7 +6,8 @@ enum class TileType(val solid: Boolean) {
     WATER(true),
     STONE_PATH(false),
     SAVANA(false),
-    WOODEN_DOCK(false)
+    WOODEN_DOCK(false),
+    ASPHALT(false)
 }
 
 data class WorldProp(
@@ -63,17 +64,18 @@ class WorldMap(
             }
         }
 
-        // Jalur batu kuno menghubungkan dermaga, savana, hutan, dan Altar Asal-Usul
+        // Jalan aspal utama gaya GTA menghubungkan kota pesisir, savana, dan jalur Altar
         for (c in 7..27) {
-            tiles[14][c] = TileType.STONE_PATH
-            tiles[15][c] = TileType.STONE_PATH
-        }
-        for (r in 4..15) {
-            tiles[r][26] = TileType.STONE_PATH
-            tiles[r][27] = TileType.STONE_PATH
+            tiles[14][c] = TileType.ASPHALT
+            tiles[15][c] = TileType.ASPHALT
         }
         for (r in 14..18) {
-            tiles[r][7] = TileType.STONE_PATH
+            tiles[r][7] = TileType.ASPHALT
+            tiles[r][8] = TileType.ASPHALT
+        }
+        for (r in 5..15) {
+            tiles[r][26] = TileType.STONE_PATH
+            tiles[r][27] = TileType.STONE_PATH
         }
 
         // Danau/kolam sungai di barat tengah
@@ -92,14 +94,7 @@ class WorldMap(
         )
         for ((c, r) in treeCoords) {
             if (tiles[r][c] == TileType.GRASS || tiles[r][c] == TileType.SAVANA) {
-                props.add(
-                    WorldProp(
-                        x = c * tileSize + tileSize / 2f,
-                        y = r * tileSize + tileSize / 2f,
-                        type = PropType.TREE,
-                        radius = tileSize * 0.34f
-                    )
-                )
+                props.add(WorldProp(c * tileSize + tileSize / 2f, r * tileSize + tileSize / 2f, PropType.TREE, tileSize * 0.34f))
             }
         }
 
@@ -109,21 +104,13 @@ class WorldMap(
             28 to 20, 31 to 13
         )
         for ((c, r) in rockCoords) {
-            if (tiles[r][c] != TileType.WATER && tiles[r][c] != TileType.STONE_PATH && tiles[r][c] != TileType.WOODEN_DOCK) {
-                props.add(
-                    WorldProp(
-                        x = c * tileSize + tileSize / 2f,
-                        y = r * tileSize + tileSize / 2f,
-                        type = PropType.ROCK,
-                        radius = tileSize * 0.30f
-                    )
-                )
+            if (tiles[r][c] !in listOf(TileType.WATER, TileType.STONE_PATH, TileType.WOODEN_DOCK, TileType.ASPHALT)) {
+                props.add(WorldProp(c * tileSize + tileSize / 2f, r * tileSize + tileSize / 2f, PropType.ROCK, tileSize * 0.30f))
             }
         }
 
         npcX = 8.5f * tileSize
-        npcY = 18.8f * tileSize
-
+        npcY = 19.2f * tileSize
         shrineX = 26.5f * tileSize
         shrineY = 3.5f * tileSize
         props.add(WorldProp(shrineX, shrineY, PropType.SHRINE, tileSize * 0.45f))
@@ -142,6 +129,7 @@ class WorldMap(
         return when {
             r <= 7 && c >= 22 -> "Altar Asal-Usul"
             r >= 17 && c in 5..10 -> "Dermaga Awal"
+            r in 13..16 && c in 9..24 -> "Jalan Raya Pesisir"
             r >= rows - 8 && c <= 18 -> "Pesisir Takisung"
             r >= 14 && c >= 19 -> "Savana Bukit"
             c <= 11 && r in 5..12 -> "Rawa Sungai"
