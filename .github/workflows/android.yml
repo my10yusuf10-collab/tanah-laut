@@ -1,0 +1,71 @@
+name: Build Android APK - Tanah Laut The Origin
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    name: Build Debug APK (v0.4)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK Licenses & Install Platform 34
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Verify Project Structure
+        run: |
+          echo "=== Isi folder utama ==="
+          ls -la
+          if [ ! -f "settings.gradle.kts" ] || [ ! -f "app/build.gradle.kts" ] || [ ! -f "app/src/main/AndroidManifest.xml" ]; then
+            echo "ERROR: Struktur proyek tidak valid! Pastikan isi ZIP diunggah langsung ke root repository."
+            exit 1
+          fi
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --stacktrace --no-daemon
+
+      - name: Verify APK Output
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: Build selesai tetapi file APK tidak ditemukan di $APK_PATH"
+            ls -la app/build/outputs/ || true
+            exit 1
+          fi
+          echo "APK v0.4 berhasil dibuat:"
+          ls -lh "$APK_PATH"
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TANAH-LAUT-THE-ORIGIN-v0.4-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
