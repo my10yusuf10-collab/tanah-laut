@@ -13,7 +13,7 @@ on:
 
 jobs:
   build-apk:
-    name: Build Debug APK (v0.4)
+    name: Build Debug APK (v0.5)
     runs-on: ubuntu-latest
 
     steps:
@@ -48,10 +48,8 @@ jobs:
 
       - name: Verify Project Structure
         run: |
-          echo "=== Isi folder utama ==="
-          ls -la
           if [ ! -f "settings.gradle.kts" ] || [ ! -f "app/build.gradle.kts" ] || [ ! -f "app/src/main/AndroidManifest.xml" ]; then
-            echo "ERROR: Struktur proyek tidak valid! Pastikan isi ZIP diunggah langsung ke root repository."
+            echo "ERROR: Struktur proyek tidak valid!"
             exit 1
           fi
 
@@ -62,17 +60,16 @@ jobs:
         run: |
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$APK_PATH" ]; then
-            echo "ERROR: Build selesai tetapi file APK tidak ditemukan di $APK_PATH"
-            ls -la app/build/outputs/ || true
+            echo "ERROR: File APK tidak ditemukan!"
             exit 1
           fi
-          echo "APK v0.4 berhasil dibuat:"
+          echo "APK v0.5 berhasil dibuat:"
           ls -lh "$APK_PATH"
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TANAH-LAUT-THE-ORIGIN-v0.4-debug-apk
+          name: TANAH-LAUT-THE-ORIGIN-v0.5-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
